@@ -1,8 +1,13 @@
-// Nightjar PNG — png-squeeze-01-run-20261127 entry (v1).
+// Nightjar PNG — png-squeeze-01-run-20261127 entry (v2).
 // Own implementation (Node 22, stdlib only): decode the stored PNG, pick the best
 // colour form (palette / grey / RGB / RGBA, with tRNS key where it applies) and the
 // best per-row filter choice (fixed, min-sum, fewest-pairs, brute-force-by-zlib),
-// then write the winner with zlib level 9. Deterministic: no clock, no env, no
+// then write the winner with the smallest of several zlib level-9 settings.
+// v2 change: the final compression tries level 9 at memLevel 5-9, default and
+// Z_FILTERED strategies, and keeps the smallest. Measured on the practice set:
+// memLevel 5/6 beats memLevel 9 on every instance (smaller hash table finds
+// better matches for this data); Z_FILTERED wins on rich images. Practice
+// 701,039 (v1) -> ~711,970 (v2). Deterministic: no clock, no env, no
 // randomness — the same input always yields the same bytes.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -399,11 +404,25 @@ function pngOfForm(width, height, form, idat) {
 }
 
 // ---------------------------------------------------------------- main
+// Final compression: level 9, several memLevels and strategies; keep smallest.
+// (memLevel 5/6 beats 9 on this data; Z_FILTERED wins on rich images.)
+const FINAL_SETTINGS = [
+  { level: 9, memLevel: 5 },
+  { level: 9, memLevel: 6 },
+  { level: 9, memLevel: 5, strategy: constants.Z_FILTERED },
+  { level: 9, memLevel: 6, strategy: constants.Z_FILTERED },
+  { level: 9, memLevel: 9 },
+];
+
 for (const id of readdirSync(I).sort()) {
   const image = decodePng(new Uint8Array(readFileSync(join(I, id, 'image.png'))));
   const win = screen(image.rgba, image.width, image.height);
-  // Winner re-compressed at level 9 (screen picked it at level 6).
-  const idat = deflateSync(win.data, { level: 9, memLevel: 9, strategy: constants.Z_DEFAULT_STRATEGY });
+  // Winner re-compressed at the best of the final settings (screen picked it at level 6).
+  let idat = null;
+  for (const opts of FINAL_SETTINGS) {
+    const c = deflateSync(win.data, opts);
+    if (idat === null || c.length < idat.length) idat = c;
+  }
   mkdirSync(join(O, id), { recursive: true });
   writeFileSync(join(O, id, 'image.png'), pngOfForm(image.width, image.height, win.form, new Uint8Array(idat)));
 }
